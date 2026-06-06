@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveShop — My orders</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="/js/api.js"></script>
+</head>
+<body>
+  <div id="nav-mount"></div>
+  <div class="container">
+    <h1>My orders</h1>
+    <div id="orders"></div>
+  </div>
+<script>
+renderNav(null);
+function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+(async function () {
+  if (!Auth.isLoggedIn()) { location.href = '/login.html'; return; }
+  try {
+    const orders = await API.myOrders();
+    if (!orders.length) { el('#orders').innerHTML = '<p class="muted">No orders yet. Go buy something live!</p>'; return; }
+    el('#orders').innerHTML = orders.map(o => `
+      <div class="panel" style="margin-bottom:14px;">
+        <div class="row" style="justify-content:space-between;">
+          <div><b>Order #${o.id}</b> <span class="tag">${o.status}</span></div>
+          <div class="muted small">${fmtTime(o.createdAt)}${o.streamId?(' · from stream #'+o.streamId):''}</div>
+        </div>
+        <table style="margin-top:8px;">
+          <thead><tr><th>Product</th><th>Qty</th><th>Unit</th><th>Line</th></tr></thead>
+          <tbody>${o.items.map(i => `<tr><td>${escapeHtml(i.name)}</td><td>${i.quantity}</td><td>${money(i.unitPrice)}</td><td>${money(i.lineTotal)}</td></tr>`).join('')}</tbody>
+        </table>
+        <div class="row" style="justify-content:flex-end;font-weight:800;margin-top:8px;">Total: <span class="price">&nbsp;${money(o.total)}</span></div>
+      </div>`).join('');
+  } catch (e) { el('#orders').innerHTML = '<p class="muted">'+e.message+'</p>'; }
+})();
+</script>
+</body>
+</html>

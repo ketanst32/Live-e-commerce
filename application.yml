@@ -1,0 +1,44 @@
+# ============================================================================
+#  Default profile -> PostgreSQL
+#  Run with:  mvn spring-boot:run
+#  (For zero-setup demo on H2:  mvn spring-boot:run -Dspring-boot.run.profiles=h2)
+# ============================================================================
+spring:
+  application:
+    name: live-shopping
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/liveshop}
+    username: ${DB_USERNAME:liveshop}
+    password: ${DB_PASSWORD:liveshop}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: update          # creates/updates schema from entities on startup
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          time_zone: UTC
+    show-sql: false
+
+server:
+  port: 8080
+
+# Application-specific config
+app:
+  jwt:
+    # Base64-ish secret; OVERRIDE in production via APP_JWT_SECRET env var.
+    secret: ${APP_JWT_SECRET:change-me-in-prod-this-is-a-long-dev-secret-key-1234567890}
+    # Token lifetime in milliseconds (default 24h)
+    expiration-ms: ${APP_JWT_EXPIRATION_MS:86400000}
+  seed:
+    # When true, inserts demo admin/streamer/user + products + streams on startup
+    enabled: ${APP_SEED_ENABLED:true}
+
+logging:
+  level:
+    org.springframework.security: INFO
+    com.liveshop: DEBUG

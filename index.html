@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveShop — Live shopping</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7.0.0/bundles/stomp.umd.min.js"></script>
+  <script src="/js/api.js"></script>
+</head>
+<body>
+  <div id="nav-mount"></div>
+  <div class="container" id="app"></div>
+
+  <!-- Cart drawer -->
+  <div class="drawer" id="cartDrawer">
+    <div class="row" style="justify-content:space-between;align-items:center;">
+      <h2 style="margin:0;">Your cart</h2>
+      <button class="btn sm ghost" onclick="closeCart()">✕</button>
+    </div>
+    <div id="cartBody"></div>
+  </div>
+
+  <!-- Login prompt modal -->
+  <div class="modal-backdrop" id="loginModal">
+    <div class="modal">
+      <h2 style="margin-top:0;">Log in to continue</h2>
+      <p class="muted small">You need an account to buy or set reminders.</p>
+      <a class="btn primary" href="/login.html">Go to login</a>
+      <button class="btn ghost" onclick="el('#loginModal').classList.remove('open')">Cancel</button>
+    </div>
+  </div>
+
+<script>
+const qs = new URLSearchParams(location.search);
+let currentTab = qs.get('tab') || 'LIVE';
+let stompClient = null;
+let watching = null;       // current stream detail
+let featuredId = null;
+
+function needLogin() {
+  if (!Auth.isLoggedIn()) { el('#loginModal').classList.add('open'); return true; }
+  return false;
+}
+
+/* ---------------- BROWSE ---------------- */
+async function renderBrowse() {
+  renderNav(currentTab);
+  el('#app').innerHTML = `
+    <div class="row" style="align-items:center;justify-content:space-between;">
+      <h1 style="margin:6px 0;">${currentTab==='LIVE'?'Live now':currentTab==='SCHEDULED'?'Upcoming streams':'Past streams'}</h1>
+      <div class="links">
+        <button class="tab ${currentTab==='LIVE'?'active':''}" onclick="switchTab('LIVE')">🔴 Live</button>
+        <button class="tab ${currentTab==='SCHEDULED'?'active':''}" onclick="switchTab('SCHEDULED')">📅 Upcoming</button>
+        <button class="tab ${currentTab==='ENDED'?'active':''}" onclick="switchTab('ENDED')">⏮ Past</button>
+      </div>
+    </div>
+    <div id="streamGrid" class="grid" style="margin-top:16px;"></div>`;
+  try {
+    const streams = await API.streams(currentTab);
+    const grid = el('#streamGrid');
+    if (!streams.length) { grid.innerHTML = '<p class="muted">No streams here yet.</p>'; return; }
+    grid.innerHTML = streams.map(s => `
+      <div class="card" onclick="location.href='/index.html?stream=${s.id}'" style="cursor:pointer;">
+        <div class="thumb" style="display:flex;align-items:center;justify-content:center;">
+          ${statusBadge(s.status)}
+        </div>
+        <div class="body">
+          <div class="title">${escapeHtml(s.title)}</div>
+          <div class="muted small">${escapeHtml(s.streamerDisplayName)}</div>
+          <div class="small muted">
+            ${s.status==='LIVE' ? ('👁 ' + s.viewerCount + ' watching') :
+              s.status==='SCHEDULED' ? ('Starts ' + fmtTime(s.scheduledStartTime)) :
+              ('Ended ' + fmtTime(s.endedAt))}
+          </div>
+          <div class="small">${s.productCount} product${s.productCount===1?'':'s'} featured</div>
+        </div>
+      </div>`).join('');
+  } catch (e) { el('#streamGrid').innerHTML = '<p class="muted">'+e.message+'</p>'; }
+}
+
+function switchTab(t) { currentTab = t; history.replaceState({},'', '/index.html?tab='+t); renderBrowse(); }
+
+/* ---------------- WATCH ---------------- */
+async function renderWatch(streamId) {
+  renderNav(null);
+  let s;
+  try { s = await API.stream(streamId); } catch (e) { el('#app').innerHTML = '<div class="panel">'+e.message+'</div>'; return; }
+  watching = s; featuredId = s.featuredProductId;
+
+  el('#app').innerHTML = `
+    <a class="navlink" href="/index.html?tab=${s.status}">← Back</a>
+    <div class="watch" style="margin-top:10px;">
+      <div>
+        <div class="video">
+          <div class="mock">
+            <div style="font-size:42px;">${s.status==='LIVE'?'🔴':s.status==='ENDED'?'⏮':'📅'}</div>
+            <div class="muted">${s.status==='LIVE'?'LIVE video feed (mocked)':s.status==='ENDED'?'Recorded replay (mocked)':'Stream not started yet'}</div>
+            <div class="small muted">playback: ${s.playbackUrl || 'n/a'}</div>
+          </div>
+          <div class="overlay-top">
+            <div>${statusBadge(s.status)}</div>
+            <div class="viewers" id="viewerCount">👁 ${s.viewerCount}</div>
+          </div>
+        </div>
+        <h1 style="margin:14px 0 4px;">${escapeHtml(s.title)}</h1>
+        <div class="muted">by ${escapeHtml(s.streamerDisplayName)} · ${s.status==='SCHEDULED'?('starts '+fmtTime(s.scheduledStartTime)):s.status==='ENDED'?('ended '+fmtTime(s.endedAt)):'live now'}</div>
+        <p>${escapeHtml(s.description || '')}</p>
+        ${s.status==='SCHEDULED' ? `<button class="btn" id="remindBtn" onclick="toggleReminder(${s.id})">🔔 Set reminder</button>` : ''}
+        <h3 style="margin-top:20px;">Live activity</h3>
+        <div class="activity" id="activity"><div class="item muted">Activity from this stream will appear here…</div></div>
+      </div>
+
+      <div class="rail">
+        <h3>Featured products</h3>
+        <div id="featuredBox"></div>
+        <div id="productList"></div>
+      </div>
+    </div>`;
+
+  renderProducts();
+  if (Auth.isLoggedIn() && s.status === 'SCHEDULED') refreshReminderBtn(s.id);
+  connectStomp(streamId);
+}
+
+function renderProducts() {
+  const s = watching;
+  const fbox = el('#featuredBox');
+  const feat = s.products.find(p => p.id === featuredId);
+  fbox.innerHTML = feat ? `
+    <div class="featured">
+      <div class="badge live" style="margin-bottom:8px;"><span class="dot"></span>Now showing</div>
+      <div class="row" style="gap:12px;">
+        <img src="${feat.primaryImage||''}" style="width:72px;height:72px;border-radius:10px;object-fit:cover;background:#222;">
+        <div style="flex:1;">
+          <div class="title">${escapeHtml(feat.name)}</div>
+          <div class="price">${money(feat.price)}</div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button class="btn primary sm" onclick="buyNow(${feat.id})">Buy now</button>
+        <button class="btn sm" onclick="addToCart(${feat.id})">Add to cart</button>
+      </div>
+    </div>` : '';
+
+  el('#productList').innerHTML = s.products.map(p => `
+    <div class="prod-row">
+      <img src="${p.primaryImage||''}" alt="">
+      <div class="info">
+        <div class="name">${escapeHtml(p.name)} ${p.id===featuredId?'<span class="tag">featured</span>':''}</div>
+        <div class="price">${money(p.price)}</div>
+        <div class="row" style="margin-top:6px;">
+          <button class="btn primary sm" onclick="buyNow(${p.id})">Buy</button>
+          <button class="btn sm" onclick="addToCart(${p.id})">+ Cart</button>
+        </div>
+      </div>
+    </div>`).join('');
+}
+
+function pushActivity(msg) {
+  const box = el('#activity'); if (!box) return;
+  const first = box.querySelector('.muted'); if (first) first.remove();
+  const div = document.createElement('div');
+  div.className = 'item';
+  div.textContent = msg;
+  box.prepend(div);
+}
+
+/* ---------------- realtime ---------------- */
+function connectStomp(streamId) {
+  if (stompClient) { try { stompClient.deactivate(); } catch {} }
+  stompClient = new StompJs.Client({
+    webSocketFactory: () => new SockJS('/ws'),
+    reconnectDelay: 3000,
+  });
+  stompClient.onConnect = () => {
+    stompClient.subscribe('/topic/streams/' + streamId, (frame) => {
+      const ev = JSON.parse(frame.body);
+      handleEvent(ev);
+    });
+  };
+  stompClient.activate();
+}
+
+function handleEvent(ev) {
+  switch (ev.type) {
+    case 'VIEWER_COUNT':
+      const vc = el('#viewerCount'); if (vc) vc.textContent = '👁 ' + ev.viewerCount;
+      break;
+    case 'FEATURED_PRODUCT':
+      featuredId = ev.featuredProductId; renderProducts();
+      pushActivity('⭐ Streamer is now showing a new product');
+      break;
+    case 'PURCHASE':
+      pushActivity('🛍 ' + ev.message);
+      break;
+    case 'STREAM_LIVE':
+      pushActivity('🔴 ' + ev.message);
+      break;
+    case 'STREAM_ENDED':
+      pushActivity('⏹ ' + ev.message);
+      toast('This stream has ended');
+      break;
+  }
+}
+
+/* ---------------- buying ---------------- */
+async function addToCart(productId) {
+  if (needLogin()) return;
+  try { await API.addToCart(productId, 1, watching ? watching.id : null); toast('Added to cart'); refreshCartBadge(); }
+  catch (e) { toast(e.message); }
+}
+async function buyNow(productId) {
+  if (needLogin()) return;
+  try { await API.buyNow(productId, 1, watching ? watching.id : null); toast('Purchase complete! 🎉'); }
+  catch (e) { toast(e.message); }
+}
+
+/* ---------------- reminders ---------------- */
+async function refreshReminderBtn(streamId) {
+  try {
+    const ids = await API.myReminders();
+    const on = ids.includes(streamId);
+    const b = el('#remindBtn'); if (b) b.textContent = on ? '🔔 Reminder set ✓' : '🔔 Set reminder';
+  } catch {}
+}
+async function toggleReminder(streamId) {
+  if (needLogin()) return;
+  try {
+    const ids = await API.myReminders();
+    if (ids.includes(streamId)) { await API.removeReminder(streamId); toast('Reminder removed'); }
+    else { await API.setReminder(streamId); toast('Reminder set 🔔'); }
+    refreshReminderBtn(streamId);
+  } catch (e) { toast(e.message); }
+}
+
+/* ---------------- cart drawer ---------------- */
+async function openCart() {
+  if (needLogin()) return;
+  el('#cartDrawer').classList.add('open');
+  await renderCart();
+}
+function closeCart() { el('#cartDrawer').classList.remove('open'); }
+
+async function renderCart() {
+  const body = el('#cartBody');
+  body.innerHTML = '<p class="muted">Loading…</p>';
+  try {
+    const cart = await API.cart();
+    if (!cart.items.length) { body.innerHTML = '<p class="muted">Your cart is empty.</p>'; return; }
+    body.innerHTML = cart.items.map(i => `
+      <div class="prod-row">
+        <img src="${i.primaryImage||''}">
+        <div class="info">
+          <div class="name">${escapeHtml(i.name)}</div>
+          <div class="price">${money(i.unitPrice)}</div>
+          <div class="row" style="align-items:center;margin-top:6px;gap:8px;">
+            <button class="btn sm" onclick="changeQty(${i.productId}, ${i.quantity-1})">−</button>
+            <span>${i.quantity}</span>
+            <button class="btn sm" onclick="changeQty(${i.productId}, ${i.quantity+1})">+</button>
+            <button class="btn sm danger" onclick="removeItem(${i.productId})">Remove</button>
+          </div>
+        </div>
+      </div>`).join('') + `
+      <hr>
+      <div class="row" style="justify-content:space-between;font-weight:800;">
+        <span>Total</span><span class="price">${money(cart.total)}</span>
+      </div>
+      <button class="btn primary" style="width:100%;margin-top:12px;" onclick="doCheckout()">Checkout</button>`;
+  } catch (e) { body.innerHTML = '<p class="muted">'+e.message+'</p>'; }
+}
+async function changeQty(pid, q) { try { await API.updateCart(pid, q); renderCart(); refreshCartBadge(); } catch (e) { toast(e.message); } }
+async function removeItem(pid) { try { await API.removeFromCart(pid); renderCart(); refreshCartBadge(); } catch (e) { toast(e.message); } }
+async function doCheckout() {
+  try {
+    const streamId = watching ? watching.id : null;
+    const order = await API.checkout(streamId);
+    toast('Order placed! Total ' + money(order.total));
+    closeCart(); renderCart();
+  } catch (e) { toast(e.message); }
+}
+function refreshCartBadge() { /* hook for future badge count */ }
+
+function escapeHtml(s) { return (s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+/* ---------------- boot ---------------- */
+(function init() {
+  const streamId = qs.get('stream');
+  if (streamId) renderWatch(streamId);
+  else renderBrowse();
+})();
+</script>
+</body>
+</html>

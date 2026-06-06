@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveShop — Log in</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="/js/api.js"></script>
+</head>
+<body>
+  <div id="nav-mount"></div>
+  <div class="container" style="max-width:460px;">
+    <div class="panel">
+      <div class="row" style="gap:6px;margin-bottom:14px;">
+        <button class="tab active" id="tabLogin" onclick="showTab('login')">Log in</button>
+        <button class="tab" id="tabReg" onclick="showTab('register')">Register</button>
+      </div>
+
+      <div id="loginForm">
+        <div class="field"><label>Email</label><input id="loginEmail" type="email" placeholder="admin@liveshop.dev"></div>
+        <div class="field"><label>Password</label><input id="loginPassword" type="password" placeholder="admin123"></div>
+        <button class="btn primary" style="width:100%;margin-top:10px;" onclick="doLogin()">Log in</button>
+        <div class="panel small muted" style="margin-top:14px;">
+          <b>Demo accounts</b><br>
+          Admin — admin@liveshop.dev / admin123<br>
+          Streamer — nova@liveshop.dev / streamer123<br>
+          Streamer — leo@liveshop.dev / streamer123<br>
+          Buyer — shopper@liveshop.dev / user123
+        </div>
+      </div>
+
+      <div id="regForm" class="hidden">
+        <div class="field"><label>Full name</label><input id="regName" placeholder="Jane Doe"></div>
+        <div class="field"><label>Email</label><input id="regEmail" type="email"></div>
+        <div class="field"><label>Password (min 6)</label><input id="regPassword" type="password"></div>
+        <button class="btn primary" style="width:100%;margin-top:10px;" onclick="doRegister()">Create buyer account</button>
+        <p class="small muted">Public sign-up creates a buyer (USER). Streamer & admin accounts are created by an admin.</p>
+      </div>
+    </div>
+  </div>
+
+<script>
+renderNav(null);
+function showTab(t) {
+  el('#tabLogin').classList.toggle('active', t==='login');
+  el('#tabReg').classList.toggle('active', t==='register');
+  el('#loginForm').classList.toggle('hidden', t!=='login');
+  el('#regForm').classList.toggle('hidden', t!=='register');
+}
+function landing() {
+  const u = Auth.user;
+  if (u.role === 'ADMIN') location.href = '/admin.html';
+  else if (u.role === 'STREAMER') location.href = '/streamer.html';
+  else location.href = '/index.html';
+}
+async function doLogin() {
+  try {
+    const auth = await API.login(el('#loginEmail').value.trim(), el('#loginPassword').value);
+    Auth.save(auth); toast('Welcome back!'); setTimeout(landing, 400);
+  } catch (e) { toast(e.message); }
+}
+async function doRegister() {
+  try {
+    const auth = await API.register(el('#regEmail').value.trim(), el('#regPassword').value, el('#regName').value.trim());
+    Auth.save(auth); toast('Account created!'); setTimeout(() => location.href='/index.html', 400);
+  } catch (e) { toast(e.message); }
+}
+</script>
+</body>
+</html>

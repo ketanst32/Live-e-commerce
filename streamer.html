@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveShop — Streamer console</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7.0.0/bundles/stomp.umd.min.js"></script>
+  <script src="/js/api.js"></script>
+</head>
+<body>
+  <div id="nav-mount"></div>
+  <div class="container">
+    <h1>Streamer console</h1>
+    <div id="profile"></div>
+    <div class="row" style="align-items:flex-start;">
+      <div style="flex:1;min-width:300px;">
+        <h3>My streams</h3>
+        <div id="streams"></div>
+      </div>
+      <div style="flex:1;min-width:320px;">
+        <h3>Live control</h3>
+        <div id="console" class="panel"><p class="muted">Select a stream and go live to open the control panel.</p></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+if (!requireRole('STREAMER')) { throw new Error('stop'); }
+renderNav(null);
+function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+let stompClient = null, activeStream = null, featuredId = null;
+
+(async function init() {
+  try {
+    const me = await API.streamerMe();
+    el('#profile').innerHTML = `
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="row" style="justify-content:space-between;align-items:center;">
+          <div>
+            <h2 style="margin:0;">${escapeHtml(me.displayName)}</h2>
+            <div class="muted">${escapeHtml(me.bio||'')}</div>
+          </div>
+          <div>${me.approved ? '<span class="approved">● Approved to go live</span>' : '<span class="pending">● Awaiting admin approval</span>'}</div>
+        </div>
+      </div>`;
+  } catch (e) { el('#profile').innerHTML = '<div class="panel">'+e.message+'</div>'; }
+  loadStreams();
+})();
+
+async function loadStreams() {
+  try {
+    const streams = await API.myStreams();
+    if (!streams.length) { el('#streams').innerHTML = '<p class="muted">No streams assigned to you yet.</p>'; return; }
+    el('#streams').innerHTML = streams.map(s => `
+      <div class="panel" style="margin-bottom:12px;">
+        <div class="row" style="justify-content:space-between;align-items:center;">
+          <div>
+            <b>${escapeHtml(s.title)}</b> ${statusBadge(s.status)}
+            <div class="muted small">${fmtTime(s.scheduledStartTime)} · ${s.productCount} products</div>
+          </div>
+          <div>
+            ${s.status==='SCHEDULED' ? `<button class="btn primary sm" onclick="goLive(${s.id})">▶ Go live</button>` : ''}
+            ${s.status==='LIVE' ? `<button class="btn sm" onclick="openConsole(${s.id})">Open console</button> <button class="btn danger sm" onclick="endStream(${s.id})">⏹ End</button>` : ''}
+            ${s.status==='ENDED' ? `<a class="btn sm" href="/index.html?stream=${s.id}">View replay</a>` : ''}
+          </div>
+        </div>
+      </div>`).join('');
+  } catch (e) { el('#streams').innerHTML = '<p class="muted">'+e.message+'</p>'; }
+}
+
+async function goLive(id) {
+  try { await API.goLive(id); toast('You are live! 🔴'); loadStreams(); openConsole(id); }
+  catch (e) { toast(e.message); }
+}
+async function endStream(id) {
+  if (!confirm('End this stream?')) return;
+  try { await API.endStream(id); toast('Stream ended'); if (stompClient) stompClient.deactivate(); activeStream=null; loadStreams(); el('#console').innerHTML='<p class="muted">Stream ended.</p>'; }
+  catch (e) { toast(e.message); }
+}
+
+async function openConsole(id) {
+  const s = await API.streamerStream(id);
+  activeStream = s; featuredId = s.featuredProductId;
+  renderConsole();
+  connectStomp(id);
+}
+
+function renderConsole() {
+  const s = activeStream;
+  el('#console').innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:center;">
+      <div><b>${escapeHtml(s.title)}</b> ${statusBadge(s.status)}</div>
+      <div class="viewers" id="viewerCount" style="background:var(--panel-2);">👁 ${s.viewerCount}</div>
+    </div>
+    <p class="muted small">Tap “Show” to feature a product to all viewers in real time.</p>
+    <div id="prodControls"></div>
+    <h4 style="margin:14px 0 6px;">Activity</h4>
+    <div class="activity" id="activity"><div class="item muted">Live activity will appear here…</div></div>`;
+  renderProdControls();
+}
+function renderProdControls() {
+  el('#prodControls').innerHTML = activeStream.products.map(p => `
+    <div class="prod-row">
+      <img src="${p.primaryImage||''}">
+      <div class="info">
+        <div class="name">${escapeHtml(p.name)} ${p.id===featuredId?'<span class="tag">★ showing</span>':''}</div>
+        <div class="price">${money(p.price)}</div>
+        <div class="row" style="margin-top:6px;">
+          ${p.id===featuredId
+            ? `<button class="btn sm" onclick="feature(null)">Stop showing</button>`
+            : `<button class="btn primary sm" onclick="feature(${p.id})">Show this</button>`}
+        </div>
+      </div>
+    </div>`).join('');
+}
+async function feature(productId) {
+  try { await API.setFeatured(activeStream.id, productId); featuredId = productId; renderProdControls(); }
+  catch (e) { toast(e.message); }
+}
+
+function connectStomp(streamId) {
+  if (stompClient) { try { stompClient.deactivate(); } catch {} }
+  stompClient = new StompJs.Client({ webSocketFactory: () => new SockJS('/ws'), reconnectDelay: 3000 });
+  stompClient.onConnect = () => {
+    stompClient.subscribe('/topic/streams/' + streamId, (frame) => {
+      const ev = JSON.parse(frame.body);
+      if (ev.type === 'VIEWER_COUNT') { const v = el('#viewerCount'); if (v) v.textContent = '👁 ' + ev.viewerCount; }
+      else if (ev.type === 'PURCHASE') pushActivity('🛍 ' + ev.message);
+      else if (ev.type === 'FEATURED_PRODUCT') { featuredId = ev.featuredProductId; renderProdControls(); }
+    });
+  };
+  stompClient.activate();
+}
+function pushActivity(msg) {
+  const box = el('#activity'); if (!box) return;
+  const m = box.querySelector('.muted'); if (m) m.remove();
+  const d = document.createElement('div'); d.className='item'; d.textContent=msg; box.prepend(d);
+}
+</script>
+</body>
+</html>

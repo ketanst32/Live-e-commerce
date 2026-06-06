@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveShop — Admin</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="/js/api.js"></script>
+</head>
+<body>
+  <div id="nav-mount"></div>
+  <div class="container">
+    <h1>Admin console</h1>
+    <div class="row" style="gap:6px;margin-bottom:18px;">
+      <button class="tab active" data-tab="dashboard" onclick="go('dashboard')">Dashboard</button>
+      <button class="tab" data-tab="products" onclick="go('products')">Products</button>
+      <button class="tab" data-tab="streamers" onclick="go('streamers')">Streamers</button>
+      <button class="tab" data-tab="streams" onclick="go('streams')">Streams</button>
+    </div>
+    <div id="view"></div>
+  </div>
+
+<script>
+if (!requireRole('ADMIN')) { throw new Error('stop'); }
+renderNav(null);
+function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+let PRODUCTS = [], STREAMERS = [];
+
+function go(tab) {
+  els('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+  ({ dashboard: viewDashboard, products: viewProducts, streamers: viewStreamers, streams: viewStreams }[tab])();
+}
+
+/* ---------------- DASHBOARD ---------------- */
+async function viewDashboard() {
+  el('#view').innerHTML = '<p class="muted">Loading…</p>';
+  const d = await API.dashboard();
+  const statsTable = (rows) => rows.length ? `
+    <table>
+      <thead><tr><th>Title</th><th>Streamer</th><th>Products</th><th>Peak / Live viewers</th><th>Orders</th><th>Units</th><th>Revenue</th></tr></thead>
+      <tbody>${rows.map(s => `<tr>
+        <td>${escapeHtml(s.title)} ${statusBadge(s.status)}</td>
+        <td>${escapeHtml(s.streamerDisplayName)}</td>
+        <td>${s.productCount}</td>
+        <td>${s.peakViewers} / ${s.liveViewers}</td>
+        <td>${s.ordersCount}</td>
+        <td>${s.unitsSold}</td>
+        <td class="price">${money(s.revenue)}</td>
+      </tr>`).join('')}</tbody>
+    </table>` : '<p class="muted">None.</p>';
+
+  el('#view').innerHTML = `
+    <div class="row" style="margin-bottom:18px;">
+      <div class="stat"><div class="n">${money(d.totalRevenue)}</div><div class="l">Total revenue</div></div>
+      <div class="stat"><div class="n">${d.totalOrders}</div><div class="l">Total orders</div></div>
+      <div class="stat"><div class="n">${d.live.length}</div><div class="l">Live now</div></div>
+      <div class="stat"><div class="n">${d.upcoming.length}</div><div class="l">Upcoming</div></div>
+      <div class="stat"><div class="n">${d.past.length}</div><div class="l">Past</div></div>
+    </div>
+    <div class="panel" style="margin-bottom:16px;"><h3>🔴 Live streams</h3>${statsTable(d.live)}</div>
+    <div class="panel" style="margin-bottom:16px;"><h3>📅 Upcoming streams</h3>${statsTable(d.upcoming)}</div>
+    <div class="panel"><h3>⏮ Past streams</h3>${statsTable(d.past)}</div>`;
+}
+
+/* ---------------- PRODUCTS ---------------- */
+async function viewProducts() {
+  el('#view').innerHTML = '<p class="muted">Loading…</p>';
+  PRODUCTS = await API.adminProducts();
+  el('#view').innerHTML = `
+    <div class="panel" style="margin-bottom:16px;">
+      <h3 id="pFormTitle">Add product</h3>
+      <input type="hidden" id="pId">
+      <div class="row">
+        <div style="flex:1;"><label>Name</label><input id="pName"></div>
+        <div style="width:120px;"><label>Price</label><input id="pPrice" type="number" step="0.01"></div>
+        <div style="width:100px;"><label>Stock</label><input id="pStock" type="number"></div>
+      </div>
+      <label>Image URL</label><input id="pImage" placeholder="https://…">
+      <label>Description</label><textarea id="pDesc" rows="2"></textarea>
+      <div class="row" style="margin-top:10px;">
+        <button class="btn primary" onclick="saveProduct()">Save</button>
+        <button class="btn ghost" onclick="resetProductForm()">Clear</button>
+      </div>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th></th><th>Name</th><th>Price</th><th>Stock</th><th>Active</th><th></th></tr></thead>
+        <tbody>${PRODUCTS.map(p => `<tr>
+          <td><img src="${p.primaryImage||''}" style="width:40px;height:40px;border-radius:8px;object-fit:cover;background:#222;"></td>
+          <td>${escapeHtml(p.name)}</td>
+          <td>${money(p.price)}</td>
+          <td>${p.stock}</td>
+          <td>${p.active?'✓':'—'}</td>
+          <td>
+            <button class="btn sm" onclick="editProduct(${p.id})">Edit</button>
+            <button class="btn sm danger" onclick="delProduct(${p.id})">Delete</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+function resetProductForm() {
+  el('#pId').value=''; el('#pName').value=''; el('#pPrice').value=''; el('#pStock').value='';
+  el('#pImage').value=''; el('#pDesc').value=''; el('#pFormTitle').textContent='Add product';
+}
+function editProduct(id) {
+  const p = PRODUCTS.find(x=>x.id===id);
+  el('#pId').value=p.id; el('#pName').value=p.name; el('#pPrice').value=p.price;
+  el('#pStock').value=p.stock; el('#pImage').value=p.imageUrls||''; el('#pDesc').value=p.description||'';
+  el('#pFormTitle').textContent='Edit product #'+id; window.scrollTo({top:0,behavior:'smooth'});
+}
+async function saveProduct() {
+  const body = { name: el('#pName').value.trim(), price: parseFloat(el('#pPrice').value),
+    stock: parseInt(el('#pStock').value), imageUrls: el('#pImage').value.trim(),
+    description: el('#pDesc').value.trim(), active: true };
+  if (!body.name || isNaN(body.price) || isNaN(body.stock)) { toast('Name, price and stock are required'); return; }
+  try {
+    const id = el('#pId').value;
+    if (id) await API.updateProduct(id, body); else await API.createProduct(body);
+    toast('Saved'); resetProductForm(); viewProducts();
+  } catch (e) { toast(e.message); }
+}
+async function delProduct(id) { if (!confirm('Delete this product?')) return; try { await API.deleteProduct(id); toast('Deleted'); viewProducts(); } catch (e) { toast(e.message); } }
+
+/* ---------------- STREAMERS ---------------- */
+async function viewStreamers() {
+  el('#view').innerHTML = '<p class="muted">Loading…</p>';
+  STREAMERS = await API.adminStreamers();
+  el('#view').innerHTML = `
+    <div class="panel" style="margin-bottom:16px;">
+      <h3>Add streamer</h3>
+      <div class="row">
+        <div style="flex:1;"><label>Display name</label><input id="sDisplay"></div>
+        <div style="flex:1;"><label>Full name</label><input id="sName"></div>
+      </div>
+      <div class="row">
+        <div style="flex:1;"><label>Email</label><input id="sEmail" type="email"></div>
+        <div style="flex:1;"><label>Password</label><input id="sPassword" type="password"></div>
+      </div>
+      <label>Bio</label><textarea id="sBio" rows="2"></textarea>
+      <label><input type="checkbox" id="sApproved" style="width:auto;"> Approve immediately</label>
+      <div style="margin-top:10px;"><button class="btn primary" onclick="saveStreamer()">Create streamer</button></div>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>Display name</th><th>Email</th><th>Status</th><th></th></tr></thead>
+        <tbody>${STREAMERS.map(s => `<tr>
+          <td>${escapeHtml(s.displayName)}<div class="muted small">${escapeHtml(s.fullName)}</div></td>
+          <td>${escapeHtml(s.email)}</td>
+          <td>${s.approved?'<span class="approved">● Approved</span>':'<span class="pending">● Pending</span>'}</td>
+          <td>
+            <button class="btn sm" onclick="approve(${s.id}, ${!s.approved})">${s.approved?'Revoke':'Approve'}</button>
+            <button class="btn sm danger" onclick="removeStreamer(${s.id})">Remove</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+async function saveStreamer() {
+  const body = { email: el('#sEmail').value.trim(), password: el('#sPassword').value,
+    fullName: el('#sName').value.trim(), displayName: el('#sDisplay').value.trim(),
+    bio: el('#sBio').value.trim(), approved: el('#sApproved').checked };
+  if (!body.email || !body.password || !body.displayName) { toast('Email, password, display name required'); return; }
+  try { await API.createStreamer(body); toast('Streamer created'); viewStreamers(); } catch (e) { toast(e.message); }
+}
+async function approve(id, val) { try { await API.approveStreamer(id, val); viewStreamers(); } catch (e) { toast(e.message); } }
+async function removeStreamer(id) { if (!confirm('Remove this streamer?')) return; try { await API.removeStreamer(id); toast('Removed'); viewStreamers(); } catch (e) { toast(e.message); } }
+
+/* ---------------- STREAMS ---------------- */
+async function viewStreams() {
+  el('#view').innerHTML = '<p class="muted">Loading…</p>';
+  const [streamers, products, dash] = await Promise.all([API.adminStreamers(), API.adminProducts(), API.dashboard()]);
+  STREAMERS = streamers; PRODUCTS = products;
+  const all = [...dash.live, ...dash.upcoming, ...dash.past];
+
+  el('#view').innerHTML = `
+    <div class="panel" style="margin-bottom:16px;">
+      <h3>Schedule a stream</h3>
+      <label>Title</label><input id="stTitle">
+      <label>Description</label><textarea id="stDesc" rows="2"></textarea>
+      <div class="row">
+        <div style="flex:1;"><label>Streamer</label><select id="stStreamer">${streamers.map(s=>`<option value="${s.id}">${escapeHtml(s.displayName)}${s.approved?'':' (pending)'}</option>`).join('')}</select></div>
+        <div style="flex:1;"><label>Date &amp; time</label><input id="stWhen" type="datetime-local"></div>
+      </div>
+      <label>Assign products (pick 4 or more — Ctrl/Cmd-click to multi-select)</label>
+      <select id="stProducts" multiple size="7">${products.map(p=>`<option value="${p.id}">${escapeHtml(p.name)} — ${money(p.price)}</option>`).join('')}</select>
+      <div style="margin-top:10px;"><button class="btn primary" onclick="scheduleStream()">Schedule</button></div>
+    </div>
+    <div class="panel">
+      <h3>All streams</h3>
+      <table>
+        <thead><tr><th>Title</th><th>Streamer</th><th>When</th><th>Status</th><th>Products</th><th></th></tr></thead>
+        <tbody>${all.map(s => `<tr>
+          <td>${escapeHtml(s.title)}</td>
+          <td>${escapeHtml(s.streamerDisplayName)}</td>
+          <td class="small">${fmtTime(s.scheduledStartTime)}</td>
+          <td>${statusBadge(s.status)}</td>
+          <td>${s.productCount}</td>
+          <td>
+            <a class="btn sm" href="/index.html?stream=${s.streamId}">View</a>
+            <button class="btn sm danger" onclick="delStream(${s.streamId})">Delete</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+async function scheduleStream() {
+  const productIds = Array.from(el('#stProducts').selectedOptions).map(o => parseInt(o.value));
+  const whenLocal = el('#stWhen').value;
+  if (!el('#stTitle').value.trim() || !whenLocal || productIds.length < 1) { toast('Title, time and at least one product required'); return; }
+  if (productIds.length < 4) { if (!confirm('Fewer than 4 products selected. Schedule anyway?')) return; }
+  const body = {
+    title: el('#stTitle').value.trim(), description: el('#stDesc').value.trim(),
+    streamerId: parseInt(el('#stStreamer').value),
+    scheduledStartTime: new Date(whenLocal).toISOString(),
+    productIds,
+  };
+  try { await API.scheduleStream(body); toast('Stream scheduled'); viewStreams(); } catch (e) { toast(e.message); }
+}
+async function delStream(id) { if (!confirm('Delete this stream?')) return; try { await API.deleteStream(id); toast('Deleted'); viewStreams(); } catch (e) { toast(e.message); } }
+
+viewDashboard();
+</script>
+</body>
+</html>
